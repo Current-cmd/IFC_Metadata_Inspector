@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <title>Minimal Metadata Inspector</title>
+    <script src="https://cesium.com/downloads/cesiumjs/releases/1.113/Build/Cesium/Cesium.js"></script>
+    <link href="https://cesium.com/downloads/cesiumjs/releases/1.113/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            font-family: sans-serif;
+        }
+
+        #cesiumContainer {
+            width: 100%;
+            height: 100vh;
+        }
+
+        #inspector {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            background: rgba(0, 0, 0, 0.8);
+            color: white;
+            padding: 15px;
+            border-radius: 8px;
+            max-width: 400px;
+            max-height: 90vh;
+            overflow-y: auto;
+            z-index: 1000;
+        }
+
+        pre {
+            white-space: pre-wrap;
+            word-break: break-all;
+            font-size: 11px;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="inspector">
+        <h3>Metadata Inspector</h3>
+        <p>Click on any element to see its raw data.</p>
+        <button onclick="findAllSpaces()" style="margin-bottom:10px;padding:8px;cursor:pointer;">🔍 Find All
+            IfcSpaces</button>
+        <button onclick="findByGlobalId()" style="margin-bottom:10px;padding:8px;cursor:pointer;">🎯 Find by
+            GlobalId</button>
+        <hr>
+        <h4>🏠 Highlight Room</h4>
+        <select id="roomSelect" style="width:100%;padding:8px;margin-bottom:10px;">
+            <option value="">Loading rooms...</option>
+        </select>
+        <button onclick="highlightRoom()"
+            style="padding:8px;cursor:pointer;background:#4CAF50;color:white;border:none;">✨ Highlight Room</button>
+        <button onclick="clearHighlights()" style="padding:8px;cursor:pointer;margin-left:5px;">Clear</button>
+        <div style="margin-top:10px;">
+            <button id="modeToggle" onclick="toggleDisplayMode()"
+                style="padding:8px;cursor:pointer;background:#2196F3;color:white;border:none;width:100%;">🔄 Mode:
+                Transparent</button>
+        </div>
+        <hr>
+        <div id="output"></div>
+    </div>
+    <div id="cesiumContainer"></div>
+
+    <script>
+        const TOKEN = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJqdGkiOiIxMDkwNjA2Mi01ZTBkLTQ4MjgtOTgzNi1kMTNlODM5ZGE5NWMiLCJpZCI6Mzc2NzM5LCJpYXQiOjE3Njc5NjE4NTB9.RrBMcpTUlvRjOOBWLKMD5tmkC-fCowqBz04d1aHK0uI';
+        const ASSET_ID = 4419091;
+
+        Cesium.Ion.defaultAccessToken = TOKEN;
+
+        const viewer = new Cesium.Viewer('cesiumContainer', {
+            terrainProvider: undefined,
+            baseLayerPicker: false,
+            animation: false,
+            timeline: false,
+            infoBox: false,
+            selectionIndicator: false,
+            imageryProvider: false,
+            skyBox: false,
+            skyAtmosphere: false
+        });
+
+        // Black background
+        viewer.scene.backgroundColor = Cesium.Color.BLACK;
+        viewer.scene.globe.show = false;
+
+        // Load Asset (async)
+        let tileset;
+        let roomMap = {};
+        let highlightedFeatures = [];
+        let displayMode = 'transparent'; // 'transparent' or 'isolated'
+        let currentRoomName = null;
+
+        async function loadAsset() {
+            try {
+                tileset = await Cesium.Cesium3DTileset.fromIonAssetId(ASSET_ID);
+                viewer.scene.primitives.add(tileset);
+                await viewer.zoomTo(tileset);
+                console.log('✅ Tileset loaded', tileset);
+                document.getElementById('output').innerHTML = 'Asset loaded! Select a room to highlight.';
+
+                // Load room map
+                await loadRoomMap();
+            } catch (err) {
+                console.error('Error loading tileset', err);
+                document.getElementById('output').innerHTML = 'Error loading asset: ' + err.message;
+            }
+        }
+
+        async function loadRoomMap() {
+            try {
+                const response = await fetch('RoomWallMapping_20260204_120217.json');
+                roomMap = await response.json();
+                console.log('✅ Room map loaded', Object.keys(roomMap).length, 'rooms');
+
+                // Populate room selector
+                const select = document.getElementById('roomSelect');
+                select.innerHTML = '<option value="">-- Select a Room --</option>';
+
+                // Sort rooms and add to dropdown
+                const sortedRooms = Object.entries(roomMap)
+                    .filter(([name, data]) => data.elements.length > 0)
+                    .sort((a, b) => a[0].localeCompare(b[0]));
+
+                sortedRooms.forEach(([name, data]) => {
+                    const opt = document.createElement('option');
+                    opt.value = name;
+                    opt.textContent = `${name} - ${data.longName} (${data.elements.length} elements)`;
+                    select.appendChild(opt);
+                });
+
+                console.log(`✅ ${sortedRooms.length} rooms with elements loaded`);
+            } catch (err) {
+                console.error('Error loading room map', err);
+                document.getElementById('roomSelect').innerHTML = '<option>Error loading rooms</option>';
+            }
+        }
+
+        function toggleDisplayMode() {
+            displayMode = displayMode === 'transparent' ? 'isolated' : 'transparent';
+            const btn = document.getElementById('modeToggle');
+            btn.textContent = displayMode === 'transparent' ? '🔄 Mode: Transparent' : '🔄 Mode: Isolated';
+            btn.style.background = displayMode === 'transparent' ? '#2196F3' : '#FF5722';
+
+            // Re-apply highlight if a room is selected
+            if (currentRoomName) {
+                highlightRoom();
+            }
+        }
+
+        function highlightRoom() {
+            const roomName = document.getElementById('roomSelect').value;
+            if (!roomName) {
+                alert('Please select a room first');
+                return;
+            }
+            currentRoomName = roomName;
+
+            const room = roomMap[roomName];
+            if (!room) {
+                alert('Room not found');
+                return;
+            }
+
+            const output = document.getElementById('output');
+            output.innerHTML = `Isolating ${room.elements.length} elements in ${roomName}...`;
+
+            // Get all element GlobalIds for this room
+            const targetIds = new Set(room.elements.map(e => e.globalId));
+            console.log(`🎯 Looking for ${targetIds.size} GlobalIds for room ${roomName}`);
+
+            // Clear previous state
+            clearHighlights();
+
+            let foundCount = 0;
+            let hiddenCount = 0;
+
+            // Search all tiles - HIDE everything except room elements
+            function searchTile(tile) {
+                const content = tile.content;
+                if (content && content.featuresLength > 0) {
+                    for (let i = 0; i < content.featuresLength; i++) {
+                        try {
+                            const feature = content.getFeature(i);
+                            const globalId = feature.getProperty('globalId');
+
+                            if (targetIds.has(globalId)) {
+                                // This element belongs to the room - show it highlighted in green
+                                highlightedFeatures.push({
+                                    feature: feature,
+                                    originalColor: Cesium.Color.clone(feature.color),
+                                    wasVisible: feature.show
+                                });
+                                feature.color = Cesium.Color.LIME;
+                                feature.show = true;
+                                foundCount++;
+                            } else {
+                                // Handle based on display mode
+                                highlightedFeatures.push({
+                                    feature: feature,
+                                    originalColor: Cesium.Color.clone(feature.color),
+                                    wasVisible: feature.show
+                                });
+                                if (displayMode === 'transparent') {
+                                    feature.color = Cesium.Color.WHITE.withAlpha(0.15);
+                                    feature.show = true;
+                                } else {
+                                    feature.show = false;
+                                }
+                                hiddenCount++;
+                            }
+                        } catch (e) { }
+                    }
+                }
+                if (tile.children) {
+                    tile.children.forEach(child => searchTile(child));
+                }
+            }
+
+            if (tileset && tileset.root) {
+                searchTile(tileset.root);
+            }
+
+            output.innerHTML = `<pre><strong>Room: ${roomName}</strong>
+${room.longName}
+
+Showing: ${foundCount} elements (green)
+Hidden: ${hiddenCount} elements</pre>`;
+
+            console.log(`✅ Isolated room ${roomName}: ${foundCount} shown, ${hiddenCount} hidden`);
+        }
+
+        function clearHighlights() {
+            highlightedFeatures.forEach(({ feature, originalColor, wasVisible }) => {
+                try {
+                    feature.color = originalColor;
+                    feature.show = wasVisible !== undefined ? wasVisible : true;
+                } catch (e) { }
+            });
+            highlightedFeatures = [];
+            console.log('🔄 Highlights cleared');
+        }
+
+        loadAsset();
+
+        // CLICK HANDLER
+        const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+        handler.setInputAction((movement) => {
+            const output = document.getElementById('output');
+            output.innerHTML = 'Analyzing...';
+
+            const picked = viewer.scene.pick(movement.position);
+
+            if (picked instanceof Cesium.Cesium3DTileFeature) {
+                console.log('🎯 FEATURE PICKED:', picked);
+
+                let log = '';
+
+                // 1. Get Property IDs
+                const propertyIds = picked.getPropertyIds();
+                log += `<strong>Found ${propertyIds.length} Properties:</strong>\n`;
+
+                const data = {};
+                propertyIds.forEach(id => {
+                    const val = picked.getProperty(id);
+                    data[id] = val;
+                    log += `${id}: ${val}\n`;
+                });
+
+                // 2. Structural Metadata (3D Tiles 1.1)
+                log += `\n<strong>Structural Metadata:</strong>\n`;
+                if (tileset.metadata) {
+                    log += 'Tileset has metadata extension\n';
+                }
+
+                // 3. Batch Table Content
+                if (picked.content && picked.content.batchTable) {
+                    log += `\n<strong>Batch Table:</strong> Available\n`;
+                }
+
+                output.innerHTML = `<pre>${log}</pre>`;
+                console.log('DATA:', data);
+
+                // Highlight
+                picked.color = Cesium.Color.YELLOW;
+
+            } else {
+                output.innerHTML = 'Nothing picked / Not a 3D Tile feature';
+                console.log('Nothing picked', picked);
+            }
+        }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+        // Find all IfcSpace features in the tileset
+        function findAllSpaces() {
+            const output = document.getElementById('output');
+            output.innerHTML = 'Searching for IfcSpaces...';
+
+            const spaces = [];
+            const classNameCounts = {};
+
+            function searchTile(tile) {
+                const content = tile.content;
+                if (content && content.featuresLength > 0) {
+                    for (let i = 0; i < content.featuresLength; i++) {
+                        try {
+                            const feature = content.getFeature(i);
+                            const className = feature.getProperty('className');
+
+                            // Count all classNames
+                            classNameCounts[className] = (classNameCounts[className] || 0) + 1;
+
+                            if (className === 'IfcSpace') {
+                                spaces.push({
+                                    globalId: feature.getProperty('globalId'),
+                                    name: feature.getProperty('name_1'),
+                                    feature: feature
+                                });
+                            }
+                        } catch (e) { }
+                    }
+                }
+                if (tile.children) {
+                    tile.children.forEach(child => searchTile(child));
+                }
+            }
+
+            if (tileset && tileset.root) {
+                searchTile(tileset.root);
+            }
+
+            let log = `<strong>Found ${spaces.length} IfcSpace features:</strong>\n\n`;
+            spaces.forEach((s, i) => {
+                log += `${i + 1}. ${s.globalId} - ${s.name}\n`;
+            });
+
+            log += `\n<strong>All className counts:</strong>\n`;
+            Object.entries(classNameCounts).sort((a, b) => b[1] - a[1]).forEach(([name, count]) => {
+                log += `${name}: ${count}\n`;
+            });
+
+            output.innerHTML = `<pre>${log}</pre>`;
+            console.log('IfcSpaces found:', spaces);
+            console.log('className counts:', classNameCounts);
+
+            // Highlight all spaces in green
+            spaces.forEach(s => {
+                if (s.feature) s.feature.color = Cesium.Color.LIME.withAlpha(0.5);
+            });
+        }
+
+        // Find feature by GlobalId (from spaces.json)
+        function findByGlobalId() {
+            const targetId = prompt('Enter GlobalId from spaces.json:', '2yIuWWaz50VRzGicqtCzZ5');
+            if (!targetId) return;
+
+            const output = document.getElementById('output');
+            output.innerHTML = `Searching for GlobalId: ${targetId}...`;
+
+            let found = null;
+
+            function searchTile(tile) {
+                const content = tile.content;
+                if (content && content.featuresLength > 0) {
+                    for (let i = 0; i < content.featuresLength; i++) {
+                        try {
+                            const feature = content.getFeature(i);
+                            const globalId = feature.getProperty('globalId');
+                            if (globalId === targetId) {
+                                found = feature;
+                                return true;
+                            }
+                        } catch (e) { }
+                    }
+                }
+                if (tile.children) {
+                    for (const child of tile.children) {
+                        if (searchTile(child)) return true;
+                    }
+                }
+                return false;
+            }
+
+            if (tileset && tileset.root) {
+                searchTile(tileset.root);
+            }
+
+            if (found) {
+                const props = {};
+                found.getPropertyIds().forEach(id => {
+                    props[id] = found.getProperty(id);
+                });
+
+                output.innerHTML = `<pre><strong>FOUND!</strong>\nclassName: ${props.className}\nname: ${props.name_1}\n\nHighlighted in YELLOW</pre>`;
+                found.color = Cesium.Color.YELLOW;
+                console.log('Found feature:', props);
+            } else {
+                output.innerHTML = `<pre>GlobalId "${targetId}" NOT FOUND in tileset.\nThis might mean IfcSpace geometry wasn't exported to 3D Tiles.</pre>`;
+            }
+        }
+
+    </script>
+</body>
+
+</html>
